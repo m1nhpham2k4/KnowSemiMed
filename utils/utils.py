@@ -4,10 +4,16 @@ import numpy as np
 from medpy import metric
 import torch.nn.functional as F
 import matplotlib.pyplot as plt
-from hausdorff import hausdorff_distance
 
 
-
+def _compute_hd95(y_pred, y_true):
+    pred_bool = np.asarray(y_pred) > 0
+    true_bool = np.asarray(y_true) > 0
+    if pred_bool.any() and true_bool.any():
+        return float(metric.binary.hd95(pred_bool, true_bool))
+    if not pred_bool.any() and not true_bool.any():
+        return 0.0
+    return float(np.linalg.norm(true_bool.shape))
 
 
 def eval(y_true, y_pred, thr=0.5, epsilon=0.001):
@@ -17,10 +23,12 @@ def eval(y_true, y_pred, thr=0.5, epsilon=0.001):
     else:
         y_true = y_true.to(torch.float32).squeeze(0).cpu().detach().numpy()
         y_pred = (y_pred > thr).to(torch.float32).squeeze(0)[1].cpu().detach().numpy()
+    if y_true.ndim == 3 and y_true.shape[0] == 1:
+        y_true = y_true[0]
     single_class_res = []
     single_class_res.append(metric.binary.dc(y_pred, y_true))
     single_class_res.append(metric.binary.jc(y_pred, y_true))
-    single_class_res.append(hausdorff_distance(y_true, y_pred) * 0.95)
+    single_class_res.append(_compute_hd95(y_pred, y_true))
     return single_class_res
 
 
@@ -40,14 +48,19 @@ def dice_coef(y_true, y_pred, thr=0.5, epsilon=0.001):
 
 
 def evaluate_95hd(y_true, y_pred, thr=0.5):
-    if y_true.shape[1] > 1:
-        y_true = y_true.to(torch.float32).squeeze(0)[1].cpu().detach().numpy()
-        y_pred = (y_pred > thr).to(torch.float32).squeeze(0)[1].cpu().detach().numpy()
-    else:
-        y_true = y_true.to(torch.float32).squeeze(0).squeeze(0).cpu().detach().numpy()
+    if y_pred.shape[1] == 1:
         y_pred = (y_pred > thr).to(torch.float32).squeeze(0).squeeze(0).cpu().detach().numpy()
-    hd = hausdorff_distance(y_true, y_pred)
-    return hd * 0.95
+    else:
+        y_pred = (y_pred > thr).to(torch.float32).squeeze(0)[1].cpu().detach().numpy()
+
+    if y_true.ndim == 4 and y_true.shape[1] > 1:
+        y_true = y_true.to(torch.float32).squeeze(0)[1].cpu().detach().numpy()
+    elif y_true.ndim == 4 and y_true.shape[1] == 1:
+        y_true = y_true.to(torch.float32).squeeze(0).squeeze(0).cpu().detach().numpy()
+    else:
+        y_true = y_true.to(torch.float32).squeeze(0).cpu().detach().numpy()
+
+    return _compute_hd95(y_pred, y_true)
 
 
 def calculate_iou(y_true, y_pred, thr=0.5):
@@ -68,14 +81,16 @@ def calculate_iou(y_true, y_pred, thr=0.5):
 
 
 def calculate_metric_percase(pred, gt):
-    pred[pred > 0] = 1
-    gt[gt > 0] = 1
-    if pred.sum() > 0:
-        dice = metric.binary.dc(pred, gt)
-        hd95 = metric.binary.hd95(pred, gt)
-        return dice, hd95
+    pred_bin = (np.asarray(pred) > 0).astype(np.uint8)
+    gt_bin = (np.asarray(gt) > 0).astype(np.uint8)
+    if pred_bin.sum() > 0 and gt_bin.sum() > 0:
+        dice = metric.binary.dc(pred_bin, gt_bin)
+        hd95 = metric.binary.hd95(pred_bin, gt_bin)
+        return float(dice), float(hd95)
+    elif pred_bin.sum() == 0 and gt_bin.sum() == 0:
+        return 1.0, 0.0
     else:
-        return 0, 0
+        return 0.0, float(np.linalg.norm(gt_bin.shape))
 
 
 def test_single_2D_colorImage(image, label, net, classes):
